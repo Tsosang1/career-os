@@ -70,10 +70,11 @@ def _get_access_token(user_id: str) -> str:
         supabase.table("user_integrations")
         .select("token_json")
         .eq("user_id", user_id)
-        .maybe_single()
+        .limit(1)
         .execute()
     )
-    token_data = (res.data or {}).get("token_json")
+    rows = res.data if res and res.data else []
+    token_data = rows[0].get("token_json") if rows else None
 
     # Auto-seed from local token.json on first run if present
     if not token_data and TOKEN_PATH.exists():
@@ -81,7 +82,9 @@ def _get_access_token(user_id: str) -> str:
         _save_token_to_supabase(user_id, token_data)
 
     if not token_data:
-        raise RuntimeError("No Gmail token found in user_integrations for this user.")
+        raise RuntimeError(
+            "No Gmail token found in user_integrations. Seed token.json into Supabase first."
+        )
 
     # Refresh the access token using the stored refresh_token
     refresh_token = token_data.get("refresh_token")
