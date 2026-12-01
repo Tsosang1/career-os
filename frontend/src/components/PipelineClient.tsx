@@ -284,7 +284,7 @@ export default function PipelineClient({
 
       const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 65000);
+      const timeout = setTimeout(() => controller.abort(), 120000);
       const res = await fetch(`${apiUrl}/emails/sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

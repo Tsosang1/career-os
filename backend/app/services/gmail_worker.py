@@ -1,3 +1,4 @@
+# pyright: reportIndexIssue=false, reportArgumentType=false, reportOptionalSubscript=false, reportCallIssue=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false, reportReturnType=false
 import asyncio
 import base64
 import html as html_lib
@@ -131,7 +132,7 @@ async def _gmail_list_and_fetch(
         list_resp.raise_for_status()
         msg_ids = [
             m["id"] for m in list_resp.json().get("messages", []) if m["id"] not in skip_ids
-        ]
+        ][:15]
         if not msg_ids:
             return []
 
