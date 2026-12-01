@@ -79,6 +79,9 @@ export default function PipelineClient({
   const [leads, setLeads] = useState<JobLead[]>(initialLeads);
   const [dismissedLeads, setDismissedLeads] = useState<JobLead[]>(initialDismissedLeads);
   const [showClosed, setShowClosed] = useState(false);
+  const [mobileStage, setMobileStage] = useState<string>('APPLIED');
+  const [viewMode, setViewMode] = useState<'BOARD' | 'LIST'>('BOARD');
+  const [hideStale, setHideStale] = useState(false);
   const [reviewEvents, setReviewEvents] = useState<UnverifiedEvent[]>(unverifiedEvents);
   const [keywords, setKeywords] = useState<string[]>(initialKeywords);
   const [keywordInput, setKeywordInput] = useState('');
@@ -155,6 +158,10 @@ export default function PipelineClient({
     : [];
 
   const filteredApps = apps.filter((app) => {
+    if (hideStale && app.status === 'APPLIED') {
+      const refDate = new Date(app.applied_at || app.created_at).getTime();
+      if (Date.now() - refDate > 30 * 24 * 60 * 60 * 1000) return false;
+    }
     const q = search.toLowerCase();
     return (
       app.company_name.toLowerCase().includes(q) ||
@@ -530,18 +537,40 @@ export default function PipelineClient({
         </div>
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-          <div className="relative w-full sm:w-64">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search company, role, tech..."
-              className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#111827] border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
-            />
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1 sm:w-64">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search company, role, tech..."
+                className="w-full pl-9 pr-3 py-2 rounded-lg bg-[#111827] border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+            <div className="flex items-center rounded-lg bg-[#111827] border border-slate-800 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setViewMode('BOARD')}
+                className={`px-2.5 py-1.5 rounded-md font-medium transition ${
+                  viewMode === 'BOARD' ? 'bg-slate-800 text-cyan-300' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Board
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('LIST')}
+                className={`px-2.5 py-1.5 rounded-md font-medium transition ${
+                  viewMode === 'LIST' ? 'bg-slate-800 text-cyan-300' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                List
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:flex items-center gap-2">
+          <div className="grid grid-cols-3 sm:flex items-center gap-2">
             <button
               onClick={() => setShowClosed((prev) => !prev)}
               className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition ${
@@ -551,6 +580,18 @@ export default function PipelineClient({
               }`}
             >
               Closed ({closedApps.length})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setHideStale((prev) => !prev)}
+              className={`hidden sm:flex items-center justify-center px-3 py-2 rounded-lg border text-xs font-medium transition ${
+                hideStale
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                  : 'bg-[#111827] hover:bg-slate-800 border-slate-700 text-slate-400'
+              }`}
+            >
+              {hideStale ? 'Showing ≤30d' : 'Hide >30d Applied'}
             </button>
 
             <button
@@ -569,19 +610,98 @@ export default function PipelineClient({
               <Plus className="w-4 h-4" />
               Add Job
             </button>
-
-            <Link
-              href="/settings"
-              className="flex items-center justify-center px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-xs font-medium text-slate-300 hover:text-white transition"
-            >
-              Settings
-            </Link>
           </div>
         </div>
       </div>
 
-      {/* 5-Column Kanban Board (Horizontal swipeable on mobile, 5-col grid on xl) */}
-      <div className="flex xl:grid xl:grid-cols-5 gap-3.5 overflow-x-auto snap-x snap-mandatory pb-3 -mx-4 px-4 xl:mx-0 xl:px-0 flex-1 items-start">
+      {viewMode === 'LIST' ? (
+        <div className="bg-[#0E131F] border border-slate-800/80 rounded-xl overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-slate-800 text-slate-400 uppercase tracking-wider text-[11px]">
+              <tr>
+                <th className="px-4 py-3">Company</th>
+                <th className="px-4 py-3">Role</th>
+                <th className="px-4 py-3">Stage</th>
+                <th className="px-4 py-3">Applied</th>
+                <th className="px-4 py-3">Source</th>
+                <th className="px-4 py-3 text-right">Link</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/60">
+              {activeApps.map((app) => (
+                <tr
+                  key={app.id}
+                  onClick={() => setSelectedAppId(app.id)}
+                  className="hover:bg-[#111827] cursor-pointer transition"
+                >
+                  <td className="px-4 py-2.5 font-medium text-slate-200">{app.company_name}</td>
+                  <td className="px-4 py-2.5 text-slate-300">{app.role_title}</td>
+                  <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
+                    <select
+                      value={app.status}
+                      onChange={async (e) => {
+                        const nextStatus = e.target.value as ApplicationStatus;
+                        setApps((prev) =>
+                          prev.map((a) => (a.id === app.id ? { ...a, status: nextStatus } : a))
+                        );
+                        await supabase
+                          .from('applications')
+                          .update({ status: nextStatus })
+                          .eq('id', app.id);
+                      }}
+                      className="bg-[#111827] border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200"
+                    >
+                      {COLUMNS.map((c) => (
+                        <option key={c.key} value={c.key}>{c.label}</option>
+                      ))}
+                      <option value="CLOSED">Closed</option>
+                    </select>
+                  </td>
+                  <td className="px-4 py-2.5 text-slate-400">{timeAgo(app.applied_at || app.created_at)}</td>
+                  <td className="px-4 py-2.5 text-slate-400">{app.source || 'Manual'}</td>
+                  <td className="px-4 py-2.5 text-right" onClick={(e) => e.stopPropagation()}>
+                    {app.portal_url && (
+                      <a
+                        href={app.portal_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-cyan-400 hover:text-cyan-300 font-medium"
+                      >
+                        Open ↗
+                      </a>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+      <>
+      {/* Mobile Stage Tabs */}
+      <div className="flex md:hidden items-center gap-1.5 overflow-x-auto pb-2 mb-3 no-scrollbar">
+        {COLUMNS.map((col) => {
+          const count = filteredApps.filter((a) => a.status === col.key).length;
+          const active = mobileStage === col.key;
+          return (
+            <button
+              key={col.key}
+              type="button"
+              onClick={() => setMobileStage(col.key)}
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap border transition ${
+                active
+                  ? 'bg-cyan-500/15 border-cyan-500/50 text-cyan-300'
+                  : 'bg-slate-900/80 border-slate-800 text-slate-400'
+              }`}
+            >
+              {col.label} ({count})
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 5-Column Kanban Board (Single stage list on mobile, 5-col grid on xl) */}
+      <div className="flex flex-col md:flex-row xl:grid xl:grid-cols-5 gap-3.5 md:overflow-x-auto pb-3 flex-1 items-start">
         {COLUMNS.map((col) => {
           const colApps = filteredApps.filter((a) => a.status === col.key);
           return (
@@ -589,7 +709,7 @@ export default function PipelineClient({
               key={col.key}
               onDragOver={(e) => e.preventDefault()}
               onDrop={() => handleDrop(col.key)}
-              className="min-w-[82vw] sm:min-w-[300px] xl:min-w-0 snap-center bg-[#0E131F] border border-slate-800/80 rounded-xl p-3 min-h-[420px] xl:min-h-[520px] flex flex-col"
+              className={`${col.key === mobileStage ? 'flex' : 'hidden'} md:flex w-full md:min-w-[300px] xl:min-w-0 bg-[#0E131F] border border-slate-800/80 rounded-xl p-3 min-h-[420px] xl:min-h-[520px] flex-col`}
             >
               {/* Column Header */}
               <div className="flex items-center justify-between px-1.5 pb-3 mb-2 border-b border-slate-800/70">
@@ -602,7 +722,7 @@ export default function PipelineClient({
               </div>
 
               {/* Cards */}
-              <div className="space-y-3 flex-1">
+              <div className="space-y-3 flex-1 max-h-[65vh] md:max-h-[calc(100vh-230px)] overflow-y-auto pr-1">
                 {colApps.length === 0 ? (
                   <div className="h-24 rounded-lg border border-dashed border-slate-800/70 flex items-center justify-center text-[11px] text-slate-600">
                     Drop card here
@@ -670,6 +790,8 @@ export default function PipelineClient({
           );
         })}
       </div>
+      </>
+      )}
 
       {/* Closed / Archived Applications Strip */}
       {showClosed && (

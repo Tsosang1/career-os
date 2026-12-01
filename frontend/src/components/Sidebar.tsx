@@ -73,12 +73,6 @@ export default function Sidebar({
             Career<span className="text-cyan-400">OS</span>
           </span>
         </div>
-        <Link
-          href="/settings"
-          className="text-xs px-2.5 py-1 rounded-md bg-slate-900 border border-slate-800 text-slate-300"
-        >
-          Settings
-        </Link>
       </header>
 
       {/* Desktop Sidebar (hidden on mobile) */}
