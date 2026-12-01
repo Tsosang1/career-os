@@ -45,9 +45,10 @@ ATS_LIFECYCLE_QUERY = (
 JOB_LEADS_QUERY = (
     'newer_than:14d ('
     'from:jobalerts-noreply@linkedin.com '
+    'OR from:indeed.com '
     'OR from:alert@indeed.com '
     'OR from:alerts@pnet.co.za '
-    'OR subject:("job match for you" OR "New jobs posted from careers." OR "jobs in" OR "job alert" OR "new jobs matching")'
+    'OR subject:("job match for you" OR "New jobs posted from careers." OR "jobs in" OR "job alert" OR "new jobs" OR "new jobs matching")'
     ')'
 )
 
@@ -244,8 +245,8 @@ def _parse_alert_items(msg: dict) -> list[dict]:
     )
 
     NAV_NOISE = re.compile(
-        r"^(sign in|unsubscribe|view all( results)?|see more|see all jobs|manage (job )?alerts|edit alerts|"
-        r"privacy( policy)?|help( center)?|click here|logo|apply now|read more|view job|try premium.*|learn why.*|"
+        r"^(sign in|unsubscribe|view all( results)?|see more|see all jobs|manage (your )?(job )?alerts|edit alerts|"
+        r"email settings|privacy( policy)?|help( center)?|click here|logo|apply now|read more|view job|try premium.*|learn why.*|"
         r"upload cv|run search|jobs|job placements|your job alert.*|change the job agent frequency.*|careers\..*)$",
         re.IGNORECASE,
     )
@@ -417,7 +418,7 @@ def run_gmail_sync(user_id: str, max_results: int = 40) -> dict:
                 continue
 
             app_id = resolve_application_id(
-                parsed.company_name, item["thread_id"], existing_apps, existing_events
+                parsed.company_name, item["thread_id"], existing_apps, existing_events, parsed.role_title
             )
 
             email_link = f"https://mail.google.com/mail/u/0/#all/{item['msg_id']}"
