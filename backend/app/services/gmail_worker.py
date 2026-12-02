@@ -513,12 +513,14 @@ def run_gmail_sync(user_id: str, max_results: int = 40) -> dict:
         scanned_rows = [
             {"user_id": user_id, "gmail_message_id": item["msg_id"]}
             for item in unseen_emails
+            if item["index"] in classifications
         ]
-        supabase.table("scanned_emails").upsert(
-            scanned_rows,
-            on_conflict="user_id,gmail_message_id",
-            ignore_duplicates=True,
-        ).execute()
+        if scanned_rows:
+            supabase.table("scanned_emails").upsert(
+                scanned_rows,
+                on_conflict="user_id,gmail_message_id",
+                ignore_duplicates=True,
+            ).execute()
 
     print("[Sync 4/4] Syncing job alert leads...", flush=True)
     try:
