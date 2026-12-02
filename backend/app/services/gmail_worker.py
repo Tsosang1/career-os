@@ -30,11 +30,11 @@ STAGE_RANK = {
 
 ATS_LIFECYCLE_QUERY = (
     'newer_than:90d ('
-    'application OR applied OR "thank you for applying" OR '
-    '"receipt of application" OR "application received" OR '
-    '"application update" OR "not successful" OR "unsuccessful" OR '
-    'from:pnet.co.za OR from:linkedin.com OR from:indeed.com OR in:sent'
-    ') -category:social'
+    '"thank you for applying" OR "receipt of application" OR "application received" OR '
+    '"application update" OR "your application for" OR "your application to" OR '
+    '"not successful" OR "unsuccessful" OR "isn\'t progressing" OR "regret to inform" OR '
+    'from:pnet.co.za OR (in:sent (application OR cv OR internship OR graduate))'
+    ') -category:social -subject:("new jobs" OR "job alert" OR "jobs in" OR "job match")'
 )
 
 JOB_LEADS_QUERY = (
@@ -140,7 +140,7 @@ async def _gmail_list_and_fetch(
 
         msg_ids = [
             m["id"] for m in all_messages if m["id"] not in skip_ids
-        ][:15]
+        ][:80]
         if not msg_ids:
             return []
 
@@ -149,11 +149,13 @@ async def _gmail_list_and_fetch(
             if fmt == "metadata"
             else [("format", fmt)]
         )
-        tasks = [
-            client.get(f"{GMAIL_API}/messages/{mid}", headers=headers, params=params)
-            for mid in msg_ids
-        ]
-        responses = await asyncio.gather(*tasks, return_exceptions=True)
+        sem = asyncio.Semaphore(15)
+
+        async def _fetch_one(mid: str):
+            async with sem:
+                return await client.get(f"{GMAIL_API}/messages/{mid}", headers=headers, params=params)
+
+        responses = await asyncio.gather(*[_fetch_one(mid) for mid in msg_ids], return_exceptions=True)
 
     return [
         r.json() for r in responses if isinstance(r, httpx.Response) and r.status_code == 200
@@ -424,8 +426,13 @@ def run_gmail_sync(user_id: str, max_results: int = 40) -> dict:
             if not parsed or not parsed.is_job_related or not parsed.detected_status:
                 continue
 
+            lookup_company = (
+                None
+                if (parsed.company_name or "").strip().lower() in ("pnet", "linkedin", "indeed", "careers24")
+                else parsed.company_name
+            )
             app_id = resolve_application_id(
-                parsed.company_name, item["thread_id"], existing_apps, existing_events, parsed.role_title
+                lookup_company, item["thread_id"], existing_apps, existing_events, parsed.role_title
             )
 
             email_link = f"https://mail.google.com/mail/u/0/#all/{item['msg_id']}"
