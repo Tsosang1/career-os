@@ -42,11 +42,11 @@ Return ONLY raw JSON (no markdown fences, no commentary) formatted as:
 Rules:
 1. Ignore newsletters, digests, university admin emails, and job alerts -> is_job_related = false.
 2. Valid detected_status values:
-   - "APPLIED": application received / thank you for applying / thank you for your interest
-   - "ASSESSMENT": online assessment, Sova, coding test, HackerRank, Codility
+   - "APPLIED": application received / thank you for applying / thank you for your interest, OR sent job application emails (e.g. "Application: ICT2026" sent by the user to a company like NERSA -> extract the target company name and role)
+   - "ASSESSMENT": online assessment, Sova, coding test, screening puzzle (e.g. MIP Holdings), HackerRank, Codility
    - "INTERVIEW": interview invite, phone screen, technical loop
    - "OFFER": job offer
-   - "CLOSED": regret to inform, unable to offer employment, unsuccessful
+   - "CLOSED": regret to inform, unable to offer employment, unsuccessful, not successful
 3. Normalize company names cleanly (e.g., 'Thoughtware <recruitment@thoughtware.co.za>' -> 'Thoughtware', 'Capitec Careers' -> 'Capitec').
 """
 

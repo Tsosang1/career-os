@@ -30,16 +30,11 @@ STAGE_RANK = {
 
 ATS_LIFECYCLE_QUERY = (
     'newer_than:90d ('
-    '"thank you for applying" OR "application received" OR "received your application" '
-    'OR "has been sent" OR "application has been sent" '
-    'OR "your application to" OR "your application for" OR "application status" '
-    'OR "thank you for your interest" OR "sova" OR "online assessment" '
-    'OR "interview invitation" OR "unfortunately" OR "regret to inform" '
-    'OR "isn\'t progressing" OR "not progressing" OR "not to take your application" '
-    'OR from:(workday OR successfactors OR oraclecloud OR greenhouse OR lever OR smartrecruiters OR icims OR myworkdayjobs)'
-    ') '
-    '-from:(indeed.com OR jobalerts-noreply@linkedin.com OR jobleads.com OR jobtome.com OR redditmail.com OR medium.com OR github.com) '
-    '-subject:("job alert" OR "job match" OR "new jobs" OR "is hiring" OR "may be a fit" OR "vacancies")'
+    'application OR applied OR "thank you for applying" OR '
+    '"receipt of application" OR "application received" OR '
+    '"application update" OR "not successful" OR "unsuccessful" OR '
+    'from:pnet.co.za OR from:linkedin.com OR from:indeed.com OR in:sent'
+    ') -category:social'
 )
 
 JOB_LEADS_QUERY = (
@@ -125,14 +120,26 @@ async def _gmail_list_and_fetch(
 ) -> list[dict]:
     headers = {"Authorization": f"Bearer {token}"}
     async with httpx.AsyncClient(timeout=10.0) as client:
-        list_resp = await client.get(
-            f"{GMAIL_API}/messages",
-            headers=headers,
-            params={"q": query, "maxResults": max_results},
-        )
-        list_resp.raise_for_status()
+        all_messages = []
+        page_token = None
+        while len(all_messages) < max_results:
+            req_params: dict[str, str | int] = {"q": query, "maxResults": min(100, max_results)}
+            if page_token:
+                req_params["pageToken"] = page_token
+            list_resp = await client.get(
+                f"{GMAIL_API}/messages",
+                headers=headers,
+                params=req_params,
+            )
+            list_resp.raise_for_status()
+            payload = list_resp.json()
+            all_messages.extend(payload.get("messages", []))
+            page_token = payload.get("nextPageToken")
+            if not page_token:
+                break
+
         msg_ids = [
-            m["id"] for m in list_resp.json().get("messages", []) if m["id"] not in skip_ids
+            m["id"] for m in all_messages if m["id"] not in skip_ids
         ][:15]
         if not msg_ids:
             return []
@@ -423,30 +430,46 @@ def run_gmail_sync(user_id: str, max_results: int = 40) -> dict:
 
             email_link = f"https://mail.google.com/mail/u/0/#all/{item['msg_id']}"
 
-            if not app_id and parsed.company_name and parsed.confidence_score >= 0.85:
-                new_app = (
+            if not app_id and parsed.company_name and (
+                parsed.confidence_score >= 0.85
+                or (parsed.detected_status in ("CLOSED", "ASSESSMENT") and parsed.confidence_score >= 0.75)
+            ):
+                role_val = parsed.role_title or "Graduate / Software Role"
+                existing_check = (
                     supabase.table("applications")
-                    .insert(
-                        {
-                            "user_id": user_id,
-                            "company_name": parsed.company_name,
-                            "role_title": parsed.role_title or "Graduate / Software Role",
-                            "status": parsed.detected_status,
-                            "source": "Gmail Sync",
-                            "portal_url": email_link,
-                            "applied_at": datetime.now(timezone.utc).isoformat(),
-                        }
-                    )
+                    .select("id, status, role_title")
+                    .eq("user_id", user_id)
+                    .ilike("company_name", parsed.company_name)
+                    .ilike("role_title", f"%{role_val[:30]}%")
+                    .limit(1)
                     .execute()
                 )
-                if new_app.data:
-                    app_id = new_app.data[0]["id"]
-                    existing_apps.append(new_app.data[0])
+                if existing_check.data:
+                    app_id = existing_check.data[0]["id"]
+                else:
+                    new_app = (
+                        supabase.table("applications")
+                        .insert(
+                            {
+                                "user_id": user_id,
+                                "company_name": parsed.company_name,
+                                "role_title": role_val,
+                                "status": parsed.detected_status,
+                                "source": "Gmail Sync",
+                                "portal_url": email_link,
+                                "applied_at": datetime.now(timezone.utc).isoformat(),
+                            }
+                        )
+                        .execute()
+                    )
+                    if new_app.data:
+                        app_id = new_app.data[0]["id"]
+                        existing_apps.append(new_app.data[0])
 
             is_verified = bool(
                 app_id and (
                     parsed.confidence_score >= 0.85
-                    or (parsed.detected_status == "CLOSED" and parsed.confidence_score >= 0.75)
+                    or (parsed.detected_status in ("CLOSED", "ASSESSMENT") and parsed.confidence_score >= 0.75)
                 )
             )
 
