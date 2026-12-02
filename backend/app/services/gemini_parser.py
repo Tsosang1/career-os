@@ -76,7 +76,7 @@ def _get_active_gemini_model() -> str:
             for m in gemini_client.models.list()
             if m.name and "generateContent" in (m.supported_actions or [])
         ]
-        for preferred in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"):
+        for preferred in ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash-lite"):
             for m in models:
                 if preferred in m:
                     return m
@@ -218,7 +218,7 @@ def classify_email_batch(emails: list[dict]) -> dict[int, ParsedAtsEmail]:
         print(f"[Parser] Batch-classifying chunk {start // CHUNK_SIZE + 1} ({len(chunk)} emails)...", flush=True)
         results.update(_classify_chunk(chunk))
         if start + CHUNK_SIZE < len(to_classify):
-            time.sleep(1.5)
+            time.sleep(4.0)
 
     return results
 
