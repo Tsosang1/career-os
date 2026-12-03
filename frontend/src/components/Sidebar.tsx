@@ -9,6 +9,7 @@ import {
   Download,
   LogOut,
   FileCheck2,
+  Settings,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import CareerOSLogo from './CareerOSLogo';
@@ -35,6 +36,7 @@ export default function Sidebar({
     { href: '/pipeline', label: 'Pipeline', icon: Kanban },
     { href: '/vault', label: 'Vault', icon: FolderLock },
     { href: '/insights', label: 'Insights', icon: BarChart3 },
+    { href: '/settings', label: 'Settings', icon: Settings },
   ];
 
   async function handleQuickDownload(doc: PinnedDoc) {
@@ -164,10 +166,7 @@ export default function Sidebar({
 
       {/* Mobile Bottom Tab Bar */}
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[#0E131F]/95 backdrop-blur border-t border-slate-800/80 grid grid-cols-4 py-2 px-1">
-        {[
-          ...navItems,
-          { href: '/settings', label: 'Settings', icon: FileCheck2 },
-        ].map((item) => {
+        {navItems.map((item) => {
           const Icon = item.icon;
           const active = pathname.startsWith(item.href);
           return (
