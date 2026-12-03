@@ -1,7 +1,7 @@
 import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.routers import emails
+from app.routers import emails, preferences
 
 app = FastAPI(title="CareerOS Intelligence Engine", version="1.0.0")
 
@@ -21,6 +21,7 @@ app.add_middleware(
 )
 
 app.include_router(emails.router)
+app.include_router(preferences.router)
 
 @app.get("/health")
 def health_check():

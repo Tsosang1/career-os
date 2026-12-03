@@ -48,6 +48,7 @@ Rules:
    - "OFFER": job offer
    - "CLOSED": regret to inform, unable to offer employment, unsuccessful, not successful
 3. Normalize company names cleanly (e.g., 'Thoughtware <recruitment@thoughtware.co.za>' -> 'Thoughtware', 'Capitec Careers' -> 'Capitec').
+4. If "sender" is the user (outbound sent email), extract the target company from the "to" email domain or snippet (e.g., "mpho@edhost.co.za" -> "Edhost", "recruitment@nersa.org.za" -> "NERSA") and set detected_status = "APPLIED".
 """
 
 def _extract_company_from_sender(sender: str) -> str:
@@ -69,29 +70,64 @@ def _parse_json_object(raw_text: str) -> dict:
         cleaned = cleaned[start : end + 1]
     return json.loads(cleaned)
 
-def _get_active_gemini_model() -> str:
+def build_system_prompt(user_prefs: dict | None = None) -> str:
+    base = """
+You are an ATS and recruitment email parser for a job seeker.
+You will receive a JSON array of emails with "index", "sender", "to", "subject", and "snippet".
+Return ONLY raw JSON (no markdown fences, no commentary) formatted as:
+{"results": [{"index": 0, "is_job_related": true, "company_name": "Acme Corp", "role_title": "Operations Analyst", "detected_status": "CLOSED", "confidence_score": 0.96, "summary": "Rejection notice from Acme Corp."}]}
+
+Rules:
+1. Ignore newsletters, digests, marketing promos, and job alert digests -> is_job_related = false.
+2. Valid detected_status values:
+  - "APPLIED": application received / confirmation, OR outbound sent job application emails.
+  - "ASSESSMENT": online assessment, psychometric test, skills test, case study, coding challenge, screening puzzle.
+  - "INTERVIEW": interview invite, phone screen, recruiter call, panel invite.
+  - "OFFER": job offer or contract.
+  - "CLOSED": regret to inform, unsuccessful, not moving forward, position filled.
+3. Normalize company names cleanly (strip "Careers", "Recruitment", "Talent", "HR").
+4. If "sender" is the user (outbound sent email), extract the target company from the "to" email domain or snippet and set detected_status = "APPLIED".
+"""
+    if not user_prefs:
+        return base
+
+    more = ", ".join(user_prefs.get("see_more_topics") or [])
+    less = ", ".join(user_prefs.get("see_less_topics") or [])
+    return (
+        f"{base}\n"
+        f"User Algorithm Context (use to improve accuracy, never break JSON rules):\n"
+        f"- Prioritize & recognize these target roles/fields: {more or 'General'}\n"
+        f"- Treat non-application noise matching these topics as is_job_related=false: {less or 'None'}\n"
+    )
+
+
+def _get_active_gemini_models() -> list[str]:
     try:
         models = [
             m.name.replace("models/", "")
             for m in gemini_client.models.list()
             if m.name and "generateContent" in (m.supported_actions or [])
         ]
-        for preferred in ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash-lite"):
+        ranked: list[str] = []
+        for preferred in ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash", "flash"):
             for m in models:
-                if preferred in m:
-                    return m
-        return models[0] if models else "gemini-2.5-flash"
+                if preferred in m.lower() and m not in ranked and "audio" not in m.lower():
+                    ranked.append(m)
+        return ranked[:3] or ["gemini-3.5-flash-lite"]
     except Exception:
-        return "gemini-2.5-flash"
+        return ["gemini-3.5-flash-lite"]
 
 
-def _classify_chunk(chunk: list[dict]) -> dict[int, ParsedAtsEmail]:
+def _classify_chunk(chunk: list[dict], user_prefs: dict | None = None) -> dict[int, ParsedAtsEmail]:
+    import time
+
     chunk_results: dict[int, ParsedAtsEmail] = {}
     compact_payload = json.dumps(
         [
             {
                 "index": e["index"],
                 "sender": e["sender"][:80],
+                "to": e.get("to", "")[:80],
                 "subject": e["subject"][:140],
                 "snippet": e["snippet"][:220],
             }
@@ -102,25 +138,30 @@ def _classify_chunk(chunk: list[dict]) -> dict[int, ParsedAtsEmail]:
 
     if groq_client:
         try:
-            excluded = ("whisper", "guard", "tts", "orpheus", "canopylabs")
+            excluded = ("whisper", "guard", "tts", "orpheus", "canopylabs", "safeguard")
             all_ids = [
                 m.id for m in groq_client.models.list().data
                 if not any(x in m.id.lower() for x in excluded)
             ]
-            preferred = [
-                m for m in all_ids
-                if any(k in m.lower() for k in ("llama-3.3-70b", "llama-3.1-8b", "gpt-oss-20b", "qwen", "gemma"))
-            ]
-            active_models = preferred or all_ids
+            # Order by highest free-tier TPM/RPD buckets first
+            priority_keys = ("llama-4-scout", "gpt-oss-20b", "qwen", "llama-3.3-70b", "llama-3.1-8b")
+            active_models: list[str] = []
+            for key in priority_keys:
+                for mid in all_ids:
+                    if key in mid.lower() and mid not in active_models:
+                        active_models.append(mid)
+            for mid in all_ids:
+                if mid not in active_models:
+                    active_models.append(mid)
         except Exception:
-            active_models = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+            active_models = ["openai/gpt-oss-20b", "llama-3.1-8b-instant"]
 
-        for model_name in active_models[:2]:
+        for model_name in active_models[:3]:
             try:
                 completion = groq_client.chat.completions.create(
                     model=model_name,
                     messages=[
-                        {"role": "system", "content": BATCH_SYSTEM_PROMPT},
+                        {"role": "system", "content": build_system_prompt(user_prefs)},
                         {"role": "user", "content": compact_payload},
                     ],
                 )
@@ -141,36 +182,39 @@ def _classify_chunk(chunk: list[dict]) -> dict[int, ParsedAtsEmail]:
             except Exception as exc:
                 print(f"[Parser] Groq {model_name} failed: {exc}", flush=True)
 
-    try:
-        gemini_model = _get_active_gemini_model()
-        response = gemini_client.models.generate_content(
-            model=gemini_model,
-            contents=compact_payload,
-            config=types.GenerateContentConfig(
-                system_instruction=BATCH_SYSTEM_PROMPT,
-                response_mime_type="application/json",
-                temperature=0.1,
-            ),
-        )
-        parsed_json = _parse_json_object(response.text or "{}")
-        for row in parsed_json.get("results", []):
-            idx = int(row["index"])
-            chunk_results[idx] = ParsedAtsEmail(
-                is_job_related=bool(row.get("is_job_related", False)),
-                company_name=row.get("company_name"),
-                role_title=row.get("role_title"),
-                detected_status=row.get("detected_status"),
-                confidence_score=float(row.get("confidence_score", 0.0)),
-                summary=row.get("summary", ""),
+    # Multi-model Gemini fallback with brief retry on 503 high demand
+    for gemini_model in _get_active_gemini_models():
+        try:
+            response = gemini_client.models.generate_content(
+                model=gemini_model,
+                contents=compact_payload,
+                config=types.GenerateContentConfig(
+                    system_instruction=build_system_prompt(user_prefs),
+                    response_mime_type="application/json",
+                    temperature=0.1,
+                ),
             )
-        print(f"[Parser] Gemini ({gemini_model}) fallback succeeded!", flush=True)
-    except Exception as exc:
-        print(f"[Parser] Gemini fallback failed: {exc}", flush=True)
+            parsed_json = _parse_json_object(response.text or "{}")
+            for row in parsed_json.get("results", []):
+                idx = int(row["index"])
+                chunk_results[idx] = ParsedAtsEmail(
+                    is_job_related=bool(row.get("is_job_related", False)),
+                    company_name=row.get("company_name"),
+                    role_title=row.get("role_title"),
+                    detected_status=row.get("detected_status"),
+                    confidence_score=float(row.get("confidence_score", 0.0)),
+                    summary=row.get("summary", ""),
+                )
+            print(f"[Parser] Gemini ({gemini_model}) fallback succeeded!", flush=True)
+            return chunk_results
+        except Exception as exc:
+            print(f"[Parser] Gemini {gemini_model} failed: {exc}", flush=True)
+            time.sleep(1.5)
 
     return chunk_results
 
 
-def classify_email_batch(emails: list[dict]) -> dict[int, ParsedAtsEmail]:
+def classify_email_batch(emails: list[dict], user_prefs: dict | None = None) -> dict[int, ParsedAtsEmail]:
     import time
 
     results: dict[int, ParsedAtsEmail] = {}
@@ -216,7 +260,7 @@ def classify_email_batch(emails: list[dict]) -> dict[int, ParsedAtsEmail]:
     for start in range(0, len(to_classify), CHUNK_SIZE):
         chunk = to_classify[start : start + CHUNK_SIZE]
         print(f"[Parser] Batch-classifying chunk {start // CHUNK_SIZE + 1} ({len(chunk)} emails)...", flush=True)
-        results.update(_classify_chunk(chunk))
+        results.update(_classify_chunk(chunk, user_prefs=user_prefs))
         if start + CHUNK_SIZE < len(to_classify):
             time.sleep(4.0)
 

@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Plus, Search, AlertCircle, X, CheckCircle2, RefreshCw } from 'lucide-react';
@@ -24,6 +24,17 @@ export interface JobLead {
   portal_url?: string;
   received_at?: string;
 }
+
+type StagedEvent = {
+  id: string;
+  gmail_message_id: string;
+  detected_status: string;
+  raw_subject: string;
+  raw_snippet: string;
+  suggested_company: string;
+  suggested_role: string;
+  confidence_score: number;
+};
 
 const getGmailUrl = (gmailMessageId?: string | null) => {
   if (!gmailMessageId) return null;
@@ -82,12 +93,36 @@ export default function PipelineClient({
   const [mobileStage, setMobileStage] = useState<string>('APPLIED');
   const [viewMode, setViewMode] = useState<'BOARD' | 'LIST'>('BOARD');
   const [hideStale, setHideStale] = useState(false);
+  const [stagedEvents, setStagedEvents] = useState<StagedEvent[]>([]);
+  const [stagedTrayOpen, setStagedTrayOpen] = useState(true);
   const [reviewEvents, setReviewEvents] = useState<UnverifiedEvent[]>(unverifiedEvents);
   const [keywords, setKeywords] = useState<string[]>(initialKeywords);
+  const [excludedTopics, setExcludedTopics] = useState<string[]>(['Senior', 'Principal', 'Manager']);
   const [keywordInput, setKeywordInput] = useState('');
   const [leadFilterMode, setLeadFilterMode] = useState<'MATCHED' | 'ALL' | 'DISMISSED'>(
     initialKeywords.length > 0 ? 'MATCHED' : 'ALL'
   );
+
+  useEffect(() => {
+    (async () => {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) return;
+      const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+      try {
+        const res = await fetch(`${apiUrl}/preferences?user_id=${encodeURIComponent(user.id)}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data?.see_more_topics)) setKeywords(data.see_more_topics);
+          if (Array.isArray(data?.see_less_topics)) setExcludedTopics(data.see_less_topics);
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const persistKeywords = async (nextKeywords: string[]) => {
     setKeywords(nextKeywords);
@@ -95,11 +130,25 @@ export default function PipelineClient({
       data: { user },
     } = await supabase.auth.getUser();
     if (!user) return;
-    await supabase.from('user_preferences').upsert({
-      user_id: user.id,
-      target_role_keywords: nextKeywords,
-      updated_at: new Date().toISOString(),
-    });
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+    try {
+      await fetch(`${apiUrl}/preferences`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          user_id: user.id,
+          see_more_topics: nextKeywords,
+          see_less_topics: excludedTopics,
+        }),
+      });
+    } catch {
+      await supabase.from('user_preferences').upsert({
+        user_id: user.id,
+        target_role_keywords: nextKeywords,
+        see_more_topics: nextKeywords,
+        updated_at: new Date().toISOString(),
+      });
+    }
   };
 
   const handleAddKeyword = async (e: React.FormEvent) => {
@@ -123,14 +172,14 @@ export default function PipelineClient({
   const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
   const matchedLeads = useMemo(() => {
-    if (keywords.length === 0) return leads;
-    const patterns = keywords.map(
-      (kw) => new RegExp(`\\b${escapeRegex(kw)}\\b`, 'i')
-    );
-    return leads.filter((lead) =>
-      patterns.some((rx) => rx.test(lead.role_title))
-    );
-  }, [leads, keywords]);
+    const filtered = leads.filter((lead) => {
+      const haystack = `${lead.role_title} ${lead.company_name} ${lead.location_mode || ''}`.toLowerCase();
+      if (excludedTopics.some((t) => haystack.includes(t.toLowerCase()))) return false;
+      if (keywords.length === 0) return true;
+      return keywords.some((kw) => haystack.includes(kw.toLowerCase()));
+    });
+    return filtered;
+  }, [leads, keywords, excludedTopics]);
 
   const visibleLeads =
     leadFilterMode === 'DISMISSED'
@@ -281,6 +330,66 @@ export default function PipelineClient({
     }
   }
 
+  const fetchStagedEvents = async () => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return;
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+    try {
+      const res = await fetch(`${apiUrl}/emails/staged?user_id=${encodeURIComponent(user.id)}`);
+      if (res.ok) {
+        const data = await res.json();
+        setStagedEvents(data.events || []);
+      }
+    } catch {
+      // Ignore transient network errors when backend is cold/unreachable
+    }
+  };
+
+  useEffect(() => {
+    fetchStagedEvents();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleConfirmStaged = async (ev: StagedEvent) => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return;
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+    const res = await fetch(`${apiUrl}/emails/staged/${ev.id}/confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        user_id: user.id,
+        company_name: ev.suggested_company || 'Unknown Company',
+        role_title: ev.suggested_role || ev.raw_subject.slice(0, 80),
+        status: ev.detected_status || 'APPLIED',
+      }),
+    });
+    if (res.ok) {
+      setStagedEvents((prev) => prev.filter((item) => item.id !== ev.id));
+      router.refresh();
+    }
+  };
+
+  const handleDismissStaged = async (eventId: string) => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return;
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+    const res = await fetch(`${apiUrl}/emails/staged/${eventId}/dismiss`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user_id: user.id }),
+    });
+    if (res.ok) {
+      setStagedEvents((prev) => prev.filter((item) => item.id !== eventId));
+    }
+  };
+
   async function handleGmailSync() {
     setSyncing(true);
     try {
@@ -307,6 +416,7 @@ export default function PipelineClient({
       }
 
       setLeads(data.leads ?? []);
+      await fetchStagedEvents();
       alert(
         `Gmail Sync Complete: Scanned ${data.scanned} new emails, matched ${data.matched} updates, staged ${data.staged_for_review} for review.`
       );
@@ -613,6 +723,79 @@ export default function PipelineClient({
           </div>
         </div>
       </div>
+
+      {stagedEvents.length > 0 && (
+        <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-950/20 p-3">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => setStagedTrayOpen((v) => !v)}
+              className="flex items-center gap-2 text-sm font-semibold text-amber-300"
+            >
+              <span>Needs Review ({stagedEvents.length})</span>
+              <span className="text-xs font-normal text-amber-200/70">
+                Possible applications, assessments, or interviews needing confirmation
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setStagedTrayOpen((v) => !v)}
+              className="text-xs text-amber-300/80 hover:text-amber-200"
+            >
+              {stagedTrayOpen ? 'Hide' : 'Show'}
+            </button>
+          </div>
+
+          {stagedTrayOpen && (
+            <div className="mt-3 grid gap-2 md:grid-cols-2">
+              {stagedEvents.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="flex flex-col justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/90 p-3"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-wide text-amber-400">
+                        {ev.detected_status} • {Math.round(ev.confidence_score * 100)}%
+                      </span>
+                      <a
+                        href={`https://mail.google.com/mail/u/0/#all/${ev.gmail_message_id}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-xs text-cyan-400 hover:underline"
+                      >
+                        Open Email ↗
+                      </a>
+                    </div>
+                    <p className="mt-1 text-sm font-semibold text-white">
+                      {ev.suggested_company || 'Company'} — {ev.suggested_role || ev.raw_subject}
+                    </p>
+                    <p className="mt-0.5 line-clamp-2 text-xs text-slate-400">
+                      {ev.raw_snippet}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmStaged(ev)}
+                      className="rounded-md bg-cyan-500/20 px-3 py-1 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/30"
+                    >
+                      ✓ Confirm &amp; Add
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDismissStaged(ev.id)}
+                      className="rounded-md border border-slate-700 px-3 py-1 text-xs text-slate-400 hover:text-slate-200"
+                    >
+                      ✕ Ignore
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {viewMode === 'LIST' ? (
         <div className="bg-[#0E131F] border border-slate-800/80 rounded-xl overflow-x-auto">

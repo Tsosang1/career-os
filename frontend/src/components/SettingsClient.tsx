@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
+import AlgorithmCard from './AlgorithmCard';
 
 interface SettingsClientProps {
   user: {
@@ -391,6 +392,13 @@ export default function SettingsClient({
         </section>
 
         {/* 4. Job Alert Keywords & Gmail Sync Maintenance */}
+        {/* 4. Your Algorithm (AI Preferences) */}
+        <AlgorithmCard
+          apiUrl={process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'}
+          userId={user.id}
+        />
+
+        {/* 5. Target Role Keywords */}
         <section className="rounded-xl bg-slate-900/70 border border-slate-800 p-5 space-y-4">
           <div>
             <h2 className="text-sm font-semibold text-slate-200">Target Role Keywords</h2>

@@ -30,10 +30,11 @@ STAGE_RANK = {
 
 ATS_LIFECYCLE_QUERY = (
     'newer_than:90d ('
-    '"thank you for applying" OR "receipt of application" OR "application received" OR '
-    '"application update" OR "your application for" OR "your application to" OR '
-    '"not successful" OR "unsuccessful" OR "isn\'t progressing" OR "regret to inform" OR '
-    'from:pnet.co.za OR (in:sent (application OR cv OR internship OR graduate))'
+    'application OR applied OR applying OR candidate OR interview OR '
+    'assessment OR "coding test" OR "online test" OR shortlisted OR '
+    'offer OR unsuccessful OR "not successful" OR "regret to inform" OR '
+    'from:pnet.co.za OR from:workablemail.com OR '
+    '(in:sent (application OR cv OR internship OR graduate))'
     ') -category:social -subject:("new jobs" OR "job alert" OR "jobs in" OR "job match")'
 )
 
@@ -145,7 +146,12 @@ async def _gmail_list_and_fetch(
             return []
 
         params = (
-            [("format", "metadata"), ("metadataHeaders", "From"), ("metadataHeaders", "Subject")]
+            [
+                ("format", "metadata"),
+                ("metadataHeaders", "From"),
+                ("metadataHeaders", "To"),
+                ("metadataHeaders", "Subject"),
+            ]
             if fmt == "metadata"
             else [("format", fmt)]
         )
@@ -391,6 +397,11 @@ def run_gmail_sync(user_id: str, max_results: int = 40) -> dict:
     )
     print(f"[Sync 2/4] Fetched {len(fetched_msgs)} unseen messages.", flush=True)
 
+    HIGH_STAKES_RE = re.compile(
+        r"\b(interview|assessment|coding test|technical test|sova|hackerrank|codility|shortlisted|screening|schedule|availability)\b",
+        re.IGNORECASE,
+    )
+
     unseen_emails = []
     for msg in fetched_msgs:
         headers = {h["name"]: h["value"] for h in msg.get("payload", {}).get("headers", [])}
@@ -400,6 +411,7 @@ def run_gmail_sync(user_id: str, max_results: int = 40) -> dict:
                 "msg_id": msg["id"],
                 "thread_id": msg.get("threadId", ""),
                 "sender": headers.get("From", ""),
+                "to": headers.get("To", ""),
                 "subject": headers.get("Subject", ""),
                 "snippet": msg.get("snippet", ""),
             }
@@ -414,16 +426,39 @@ def run_gmail_sync(user_id: str, max_results: int = 40) -> dict:
             {
                 "index": e["index"],
                 "sender": e["sender"],
+                "to": e["to"],
                 "subject": e["subject"],
                 "snippet": e["snippet"],
             }
             for e in unseen_emails
         ]
-        classifications = classify_email_batch(batch_input)
+        prefs_res = (
+            supabase.table("user_preferences")
+            .select("see_more_topics, see_less_topics")
+            .eq("user_id", user_id)
+            .limit(1)
+            .execute()
+        )
+        user_prefs = prefs_res.data[0] if (prefs_res and prefs_res.data) else None
+        classifications = classify_email_batch(batch_input, user_prefs=user_prefs)
 
         for item in unseen_emails:
             parsed = classifications.get(item["index"])
-            if not parsed or not parsed.is_job_related or not parsed.detected_status:
+            combined_text = f"{item['subject']} {item['snippet']}"
+            is_high_stakes = bool(HIGH_STAKES_RE.search(combined_text))
+
+            if not parsed:
+                continue
+
+            # Keep if job-related OR if high-stakes interview/assessment keywords appear
+            if not parsed.is_job_related and not is_high_stakes:
+                continue
+
+            detected_status = parsed.detected_status or ("ASSESSMENT" if is_high_stakes else "APPLIED")
+            confidence = parsed.confidence_score if parsed.is_job_related else max(parsed.confidence_score, 0.50)
+
+            # Drop low-confidence noise unless it's high-stakes
+            if confidence < 0.45 and not is_high_stakes:
                 continue
 
             lookup_company = (
@@ -434,13 +469,14 @@ def run_gmail_sync(user_id: str, max_results: int = 40) -> dict:
             app_id = resolve_application_id(
                 lookup_company, item["thread_id"], existing_apps, existing_events, parsed.role_title
             )
-
             email_link = f"https://mail.google.com/mail/u/0/#all/{item['msg_id']}"
 
-            if not app_id and parsed.company_name and (
-                parsed.confidence_score >= 0.85
-                or (parsed.detected_status in ("CLOSED", "ASSESSMENT") and parsed.confidence_score >= 0.75)
-            ):
+            auto_verify = (
+                confidence >= 0.85
+                or (detected_status in ("CLOSED", "ASSESSMENT") and confidence >= 0.75)
+            )
+
+            if not app_id and parsed.company_name and auto_verify:
                 role_val = parsed.role_title or "Graduate / Software Role"
                 existing_check = (
                     supabase.table("applications")
@@ -461,7 +497,7 @@ def run_gmail_sync(user_id: str, max_results: int = 40) -> dict:
                                 "user_id": user_id,
                                 "company_name": parsed.company_name,
                                 "role_title": role_val,
-                                "status": parsed.detected_status,
+                                "status": detected_status,
                                 "source": "Gmail Sync",
                                 "portal_url": email_link,
                                 "applied_at": datetime.now(timezone.utc).isoformat(),
@@ -473,12 +509,7 @@ def run_gmail_sync(user_id: str, max_results: int = 40) -> dict:
                         app_id = new_app.data[0]["id"]
                         existing_apps.append(new_app.data[0])
 
-            is_verified = bool(
-                app_id and (
-                    parsed.confidence_score >= 0.85
-                    or (parsed.detected_status in ("CLOSED", "ASSESSMENT") and parsed.confidence_score >= 0.75)
-                )
-            )
+            is_verified = bool(app_id and auto_verify)
 
             supabase.table("application_events").insert(
                 {
@@ -486,11 +517,14 @@ def run_gmail_sync(user_id: str, max_results: int = 40) -> dict:
                     "application_id": app_id,
                     "gmail_message_id": item["msg_id"],
                     "gmail_thread_id": item["thread_id"],
-                    "detected_status": parsed.detected_status,
+                    "detected_status": detected_status,
                     "raw_subject": item["subject"],
                     "raw_snippet": item["snippet"],
-                    "confidence_score": parsed.confidence_score,
+                    "suggested_company": parsed.company_name or "",
+                    "suggested_role": parsed.role_title or "",
+                    "confidence_score": confidence,
                     "is_verified": is_verified,
+                    "dismissed": False,
                 }
             ).execute()
 
@@ -499,13 +533,13 @@ def run_gmail_sync(user_id: str, max_results: int = 40) -> dict:
                     (a["status"] for a in existing_apps if a["id"] == app_id),
                     "RADAR",
                 )
-                if STAGE_RANK.get(parsed.detected_status, 0) >= STAGE_RANK.get(current_status, 0):
+                if STAGE_RANK.get(detected_status, 0) >= STAGE_RANK.get(current_status, 0):
                     supabase.table("applications").update(
-                        {"status": parsed.detected_status, "portal_url": email_link}
+                        {"status": detected_status, "portal_url": email_link}
                     ).eq("id", app_id).execute()
                     for a in existing_apps:
                         if a["id"] == app_id:
-                            a["status"] = parsed.detected_status
+                            a["status"] = detected_status
                 matched += 1
             else:
                 staged += 1
