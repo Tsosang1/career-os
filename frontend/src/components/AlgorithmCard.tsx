@@ -9,34 +9,52 @@ type Prefs = {
   ai_summary: string;
 };
 
+const INITIAL_PREFS: Prefs = {
+  see_more_topics: ['Software', 'Developer', 'Data', 'AI', 'Junior', 'Python', 'Full-Stack', 'Graduate'],
+  see_less_topics: ['Senior', 'Principal', 'Manager'],
+  suggested_topics: [],
+  ai_summary: 'Loading your recent application trends...',
+};
+
 export default function AlgorithmCard({ apiUrl, userId }: { apiUrl: string; userId: string }) {
-  const [prefs, setPrefs] = useState<Prefs | null>(null);
+  const [prefs, setPrefs] = useState<Prefs>(INITIAL_PREFS);
   const [moreInput, setMoreInput] = useState('');
   const [lessInput, setLessInput] = useState('');
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     fetch(`${apiUrl}/preferences?user_id=${encodeURIComponent(userId)}`)
       .then((r) => (r.ok ? r.json() : null))
-      .then((data) => data && setPrefs(data));
+      .then((data) => {
+        if (data) setPrefs(data);
+      })
+      .catch(() => {
+        // Keep defaults visible while backend wakes from cold start
+      });
   }, [apiUrl, userId]);
 
   const savePrefs = async (nextMore: string[], nextLess: string[]) => {
     setSaving(true);
-    const res = await fetch(`${apiUrl}/preferences`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        user_id: userId,
-        see_more_topics: nextMore,
-        see_less_topics: nextLess,
-      }),
-    });
-    if (res.ok) setPrefs(await res.json());
-    setSaving(false);
+    setErrorMsg(null);
+    try {
+      const res = await fetch(`${apiUrl}/preferences`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          user_id: userId,
+          see_more_topics: nextMore,
+          see_less_topics: nextLess,
+        }),
+      });
+      if (!res.ok) throw new Error(`Save failed (${res.status})`);
+      setPrefs(await res.json());
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save preferences');
+    } finally {
+      setSaving(false);
+    }
   };
-
-  if (!prefs) return null;
 
   return (
     <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6 space-y-6">
@@ -49,6 +67,9 @@ export default function AlgorithmCard({ apiUrl, userId }: { apiUrl: string; user
         <p className="mt-1 text-xs text-slate-400">
           Updates your Pipeline lead matches immediately and guides the AI parser on your next Gmail sync.
         </p>
+        {errorMsg && (
+          <p className="mt-2 text-xs text-rose-400">{errorMsg}</p>
+        )}
       </div>
 
       {/* What you want to see more of */}

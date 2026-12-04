@@ -398,42 +398,9 @@ export default function SettingsClient({
           userId={user.id}
         />
 
-        {/* 5. Target Role Keywords */}
-        <section className="rounded-xl bg-slate-900/70 border border-slate-800 p-5 space-y-4">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-200">Target Role Keywords</h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Keywords used to highlight matching roles in your Incoming Job Alert Leads tray.
-            </p>
-            <div className="flex flex-wrap items-center gap-1.5 mt-3">
-              {keywords.map((kw) => (
-                <span
-                  key={kw}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs bg-slate-800 text-cyan-300 border border-slate-700"
-                >
-                  {kw}
-                  <button
-                    type="button"
-                    onClick={() => persistKeywords(keywords.filter((k) => k !== kw))}
-                    className="text-slate-400 hover:text-rose-400 ml-1"
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
-              <form onSubmit={handleAddKeyword}>
-                <input
-                  type="text"
-                  value={kwInput}
-                  onChange={(e) => setKwInput(e.target.value)}
-                  placeholder="+ Add keyword..."
-                  className="bg-slate-950 border border-slate-800 rounded-md px-2.5 py-1 text-xs text-slate-200 focus:border-cyan-500 outline-none w-40"
-                />
-              </form>
-            </div>
-          </div>
-
-          <div className="pt-4 border-t border-slate-800 flex items-center justify-between">
+        {/* 5. Gmail Sync Maintenance */}
+        <section className="rounded-xl bg-slate-900/70 border border-slate-800 p-5">
+          <div className="flex items-center justify-between">
             <div>
               <h3 className="text-xs font-semibold text-slate-200">
                 Scanned Email Cache ({scannedCount} emails)

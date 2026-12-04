@@ -1,3 +1,5 @@
+import re
+from collections import Counter
 from datetime import datetime, timezone
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
@@ -7,6 +9,11 @@ router = APIRouter(prefix="/preferences", tags=["preferences"])
 
 DEFAULT_MORE = ["Software", "Developer", "Data", "AI", "Junior", "Python", "Full-Stack", "Graduate"]
 DEFAULT_LESS = ["Senior", "Principal", "Manager"]
+
+STOP_WORDS = {
+    "and", "the", "for", "with", "your", "role", "roles", "application",
+    "thank", "you", "pty", "ltd", "south", "africa", "jhb", "cpt", "job",
+}
 
 
 class PreferencesUpdate(BaseModel):
@@ -21,21 +28,32 @@ def _compute_suggestions(user_id: str, active_more: list[str], active_less: list
         .select("role_title")
         .eq("user_id", user_id)
         .order("applied_at", desc=True)
-        .limit(20)
+        .limit(30)
         .execute()
     )
     roles = [r.get("role_title", "") for r in (apps_res.data or []) if r.get("role_title")]
     existing_lower = {t.lower() for t in (active_more + active_less)}
 
-    candidates = [
-        "Backend", "Frontend", "Android", "Kotlin", "Java", "SQL", "TypeScript",
-        "Robotics", "Cloud", "DevOps", "Internship", "Trainee", "Dynamics 365",
-    ]
-    joined = " ".join(roles).lower()
-    suggested = [c for c in candidates if c.lower() in joined and c.lower() not in existing_lower][:6]
+    counts: Counter[str] = Counter()
+    display_map: dict[str, str] = {}
+    for title in roles:
+        for raw_tok in re.findall(r"[A-Za-z0-9+#.-]{3,}", title):
+            low = raw_tok.lower()
+            if low in STOP_WORDS:
+                continue
+            counts[low] += 1
+            display_map.setdefault(low, raw_tok)
 
-    top_focus = ", ".join(active_more[:3]) if active_more else "your target roles"
-    summary = f"Lately you've been targeting {top_focus} roles across {len(roles)} recent applications."
+    top_detected = [display_map[k] for k, _ in counts.most_common(12)]
+    suggested = [t for t in top_detected if t.lower() not in existing_lower][:6]
+
+    if roles:
+        summary_terms = top_detected[:3] or active_more[:3]
+        summary = f"Lately you've been applying to {', '.join(summary_terms)} roles across {len(roles)} recent applications."
+    else:
+        focus = ", ".join(active_more[:3]) if active_more else "general"
+        summary = f"No applications synced yet — currently tuned for {focus} roles."
+
     return suggested, summary
 
 
